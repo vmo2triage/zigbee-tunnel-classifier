@@ -186,7 +186,7 @@
   .filter-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(0,212,170,0.06); }
   .filter-btn.f-c2s.active   { border-color: var(--c2s);  color: var(--c2s);  background: rgba(0,170,255,0.06); }
   .filter-btn.f-s2c.active   { border-color: var(--s2c);  color: var(--s2c);  background: rgba(0,212,170,0.06); }
-  .filter-btn.f-retx.active  { border-color: var(--retx); color: var(--retx); background: rgba(255,107,53,0.06); }
+  .filter-btn.f-rtr.active   { border-color: #a855f7; color: #a855f7; background: rgba(168,85,247,0.06); }
   .filter-btn.f-storm.active { border-color: var(--storm); color: var(--storm); background: rgba(255,59,92,0.06); }
   .row-count { font-family: var(--mono); font-size: 10px; color: var(--text3); margin-left: auto; }
 
@@ -316,6 +316,7 @@
         <button class="filter-btn active" data-filter="all">All</button>
         <button class="filter-btn f-c2s"   data-filter="C2S">C2S</button>
         <button class="filter-btn f-s2c"   data-filter="S2C">S2C</button>
+        <button class="filter-btn f-rtr"   data-filter="rtr">Tunnel Resp</button>
         <button class="filter-btn f-retx"  data-filter="retx">Retransmits</button>
         <button class="filter-btn f-storm" data-filter="storm">⚠ Storm</button>
         <span class="row-count" id="row-count"></span>
@@ -416,6 +417,121 @@ def is_full_decode(packet):
     if "Subsequent fragment" in summary: return False
     return True
 
+def is_small_s2c_data(row):
+    """True if this is a small S2C data frame (candidate for RTR)."""
+    return (row["aps_type"] == 0
+            and row["direction"] == "S2C"
+            and row["packet_type"] not in ("RequestTunnelResponse (S2C)",)
+            and "GBCS" not in row["packet_type"]
+            and "large" not in row["packet_type"]
+            and "fragment" not in row["packet_type"].lower()
+            and "DefaultResponse" not in row["packet_type"])
+
+def is_large_s2c_data(row):
+    """True if this looks like a GBCS Service Request (large S2C data)."""
+    return (row["aps_type"] == 0
+            and row["direction"] == "S2C"
+            and ("GBCS" in row["packet_type"] or "fragment" in row["packet_type"].lower()
+                 or "large" in row["packet_type"]))
+
+def is_request_tunnel(row):
+    return row["aps_type"] == 0 and "RequestTunnel" in row["packet_type"] and "Response" not in row["packet_type"]
+
+def next_data_frames(rows, start_idx, limit=20):
+    """Yield (i, row) for data frames (aps_type=0) after start_idx, up to limit rows ahead."""
+    count = 0
+    for i in range(start_idx + 1, min(len(rows), start_idx + limit)):
+        if rows[i]["aps_type"] == 0:
+            yield i, rows[i]
+            count += 1
+
+def infer_tunnel_responses(rows):
+    """
+    Contextual two-pass analysis to reclassify ambiguous small S2C data frames
+    that immediately follow a RequestTunnel as RequestTunnelResponse Success/Failure.
+
+    Rules:
+    -------
+    SUCCESS: RequestTunnel → (ACKs) → small S2C data → … → large S2C data exists later
+             The small S2C is the tunnel response carrying Tunnel ID + status=OK.
+
+    FAILURE: RequestTunnel → (ACKs) → small S2C data → (ACKs) → another RequestTunnel
+             The small S2C is the tunnel response with a non-zero (failure) status code.
+             The caller retries with a new RequestTunnel immediately after.
+    """
+    # Find indices of all RequestTunnel frames (deduplicated by APS counter —
+    # retransmits of the same RT share the same counter so we treat them as one event)
+    rt_events = []  # list of (first_index_of_event, aps_counter)
+    seen_rt_ctr = set()
+    for i, row in enumerate(rows):
+        if is_request_tunnel(row):
+            ctr = row["aps_counter"]
+            if ctr not in seen_rt_ctr:
+                seen_rt_ctr.add(ctr)
+                rt_events.append(i)
+
+    # Check whether any large S2C frames exist anywhere in the trace
+    any_large_s2c = any(is_large_s2c_data(r) for r in rows)
+
+    for ei, rt_idx in enumerate(rt_events):
+        # Find the first S2C data frame after this RT (skip ACKs and C2S frames)
+        first_s2c = None
+        first_s2c_idx = None
+        for i, row in next_data_frames(rows, rt_idx, limit=30):
+            if row["direction"] == "S2C":
+                first_s2c = row
+                first_s2c_idx = i
+                break
+
+        if first_s2c is None:
+            continue
+        if not is_small_s2c_data(first_s2c):
+            continue  # large or DefaultResponse — not a RTR candidate
+
+        # Look ahead past the candidate to determine success vs failure
+        # Check if the next RT event follows before any large S2C
+        next_rt_idx = rt_events[ei + 1] if (ei + 1) < len(rt_events) else None
+
+        # Scan forward from the candidate for large S2C or another RT
+        found_large_s2c_after = False
+        found_rt_before_large = False
+        for i in range(first_s2c_idx + 1, len(rows)):
+            row = rows[i]
+            if row["aps_type"] != 0:
+                continue
+            if is_large_s2c_data(row):
+                found_large_s2c_after = True
+                break
+            if is_request_tunnel(row):
+                found_rt_before_large = True
+                break
+
+        # Also consider large S2C anywhere in trace if trace is short
+        if not found_large_s2c_after and any_large_s2c:
+            found_large_s2c_after = True
+
+        # Apply reclassification — also reclassify retransmit copies of same frame
+        rtr_ctr = first_s2c["aps_counter"]
+        rtr_nwk = first_s2c["nwk_seq"]
+
+        if found_rt_before_large or (next_rt_idx is not None and not found_large_s2c_after):
+            new_type = "RequestTunnelResponse (S2C) [Failure]"
+            new_note = "Inferred: small S2C before retry RequestTunnel — tunnel refused or status non-zero"
+        else:
+            new_type = "RequestTunnelResponse (S2C) [Success]"
+            new_note = "Inferred: small S2C after RequestTunnel followed by GBCS data"
+
+        # Apply to this frame and any retransmits of it
+        for row in rows:
+            if (row["direction"] == "S2C"
+                    and row["aps_type"] == 0
+                    and row["aps_counter"] == rtr_ctr
+                    and row["nwk_seq"] == rtr_nwk):
+                row["packet_type"] = new_type
+                existing = row.get("notes", "")
+                row["notes"] = (existing + "; " if existing else "") + new_note
+
+
 def detect_retransmits(rows):
     seen = {}
     storm_key = None
@@ -480,6 +596,7 @@ def run_classifier(yaml_text):
                      "nwk_frame_counter":nwk_ctr,"cluster_id":cluster_id,
                      "packet_type":pkt_type,"retransmit":False,"storm":False,"notes":note})
     detect_retransmits(rows)
+    infer_tunnel_responses(rows)
     for row in rows:
         row["retransmit"] = "Yes" if row["retransmit"] else ""
         row["storm"]      = "Yes" if row["storm"] else ""
@@ -657,6 +774,7 @@ function getFilteredRows() {
   if (activeFilter === 'all')   return allRows;
   if (activeFilter === 'C2S')   return allRows.filter(r => r.direction === 'C2S' && r.aps_type === 0);
   if (activeFilter === 'S2C')   return allRows.filter(r => r.direction === 'S2C' && r.aps_type === 0);
+  if (activeFilter === 'rtr')   return allRows.filter(r => r.packet_type && r.packet_type.includes('RequestTunnel'));
   if (activeFilter === 'retx')  return allRows.filter(r => r.retransmit === 'Yes');
   if (activeFilter === 'storm') return allRows.filter(r => r.storm === 'Yes');
   return allRows;
