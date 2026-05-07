@@ -1,71 +1,348 @@
-#!/usr/bin/env python3
-"""
-zigbee_tunnel_classify.py
-=========================
-Classifies ZigBee Tunneling (SE Cluster 0x0704) packets from a Simplicity Studio
-YAML capture and writes a CSV alongside the input file.
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZigBee Tunnel Classifier</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-Works with both:
-  - Full-key traces (NWK + APS key applied) — uses 'summary' field directly
-  - NWK-key-only traces (APS encrypted) — infers type from direction + length
+  :root {
+    --bg:        #0d0f14;
+    --bg2:       #13161e;
+    --bg3:       #1a1e28;
+    --border:    #252933;
+    --border2:   #2e3444;
+    --text:      #c8cdd8;
+    --text2:     #7a8099;
+    --text3:     #454c63;
+    --accent:    #00d4aa;
+    --accent2:   #0099ff;
+    --warn:      #ff6b35;
+    --err:       #ff3b5c;
+    --c2s:       #00aaff;
+    --s2c:       #00d4aa;
+    --retx:      #ff6b35;
+    --storm:     #ff3b5c;
+    --mono:      'IBM Plex Mono', monospace;
+    --sans:      'IBM Plex Sans', sans-serif;
+  }
 
-Usage:
-    python3 zigbee_tunnel_classify.py <path/to/capture.yaml>
+  html { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.6; }
+  body { min-height: 100vh; display: flex; flex-direction: column; }
 
-Output:
-    <path/to/capture>_classified.csv  (same folder as input)
+  /* ── HEADER ── */
+  header {
+    border-bottom: 1px solid var(--border);
+    padding: 18px 32px;
+    display: flex; align-items: center; gap: 16px;
+    background: var(--bg2);
+  }
+  .logo-mark {
+    width: 36px; height: 36px; border: 1.5px solid var(--accent);
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .logo-mark svg { width: 20px; height: 20px; }
+  .logo-text { font-family: var(--mono); font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--text); }
+  .logo-sub  { font-family: var(--mono); font-size: 10px; color: var(--text3); letter-spacing: 0.12em; margin-top: 1px; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+  .badge-wasm {
+    font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.1em;
+    border: 1px solid var(--accent); color: var(--accent);
+    padding: 3px 8px; text-transform: uppercase;
+  }
 
-Topology assumptions (derived from NWK addresses):
-    NWK addr 0        = CommsHub (ZigBee coordinator)
-    NWK addr <other>  = GSME or Router
+  /* ── MAIN LAYOUT ── */
+  main { flex: 1; display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
 
-Direction conventions:
-    C2S  = Client-to-Server = GSME → CommsHub  (NWK src != 0)
-    S2C  = Server-to-Client = CommsHub → GSME  (NWK src == 0)
+  /* ── LEFT PANEL ── */
+  .panel-left {
+    border-right: 1px solid var(--border);
+    background: var(--bg2);
+    display: flex; flex-direction: column;
+    overflow-y: auto;
+  }
 
-APS type field:
-    0 = Data frame  (may carry ZCL payload)
-    2 = ACK frame   (no ZCL payload)
+  .section { padding: 24px; border-bottom: 1px solid var(--border); }
+  .section-label {
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    letter-spacing: 0.15em; color: var(--text3); text-transform: uppercase; margin-bottom: 16px;
+  }
 
-Classification logic for APS-encrypted (NWK-key-only) frames
--------------------------------------------------------------
-The ZCL payload is ciphertext, so Command Id / Direction fields from
-the zclPayload block are UNRELIABLE.  Classification relies on:
+  /* Drop zone */
+  #dropzone {
+    border: 1px dashed var(--border2);
+    padding: 32px 20px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    cursor: pointer; transition: border-color 0.15s, background 0.15s;
+    text-align: center;
+    position: relative;
+  }
+  #dropzone:hover, #dropzone.drag-over {
+    border-color: var(--accent); background: rgba(0,212,170,0.04);
+  }
+  #dropzone input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+  .drop-icon { color: var(--accent); opacity: 0.7; }
+  .drop-title { font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--text); }
+  .drop-hint  { font-size: 11px; color: var(--text3); }
 
-  1. APS type  (ACK vs Data)
-  2. NWK src/dst  (true packet direction)
-  3. Packet length  (calibrated against the known-key reference trace)
+  #file-info {
+    margin-top: 12px; font-family: var(--mono); font-size: 11px; color: var(--text2);
+    display: none; word-break: break-all;
+  }
+  #file-info.visible { display: block; }
 
-Sub-GHz length reference (from Zigbee_logs_Sub_Ghz_CH_00_38_22nd_May_10-01.yaml):
-  C2S data:  59 (tiny/DefaultResponse), 68 (small TD), 71 (RequestTunnel),
-             104 (large fragment), 127 (max fragment — GBCS SR Resp/Alert)
-  S2C data:  59 (small TD), 63 (DefaultResponse), 69/73/74/78 (medium TD),
-             123/127 (large fragment — GBCS Service Request)
-  ACK:       54, 58, 62, 65, 66, 69  (APS type=2)
+  /* Run button */
+  #run-btn {
+    width: 100%; padding: 11px 0;
+    background: var(--accent); color: #000;
+    font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: 0.1em;
+    border: none; cursor: pointer; transition: opacity 0.15s;
+    text-transform: uppercase; margin-top: 14px;
+    display: none;
+  }
+  #run-btn:hover { opacity: 0.85; }
+  #run-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  #run-btn.visible { display: block; }
 
-Retransmit detection:
-  Packets sharing the same (NWK Source, APS Counter, NWK Sequence) tuple
-  as a previously seen data frame are flagged as retransmits.
-  A run of 3+ consecutive identical S2C data frames is flagged as a
-  retransmit storm (typically indicates GSME has stopped ACKing).
-"""
+  /* Status log */
+  #log {
+    font-family: var(--mono); font-size: 11px; color: var(--text2);
+    line-height: 1.8; min-height: 60px;
+  }
+  #log .log-ok    { color: var(--accent); }
+  #log .log-warn  { color: var(--warn); }
+  #log .log-err   { color: var(--err); }
+  #log .log-dim   { color: var(--text3); }
 
-import sys
-import os
-import csv
-import yaml
+  /* Stats grid */
+  #stats-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+    display: none;
+  }
+  #stats-grid.visible { display: grid; }
+  .stat-card {
+    background: var(--bg3); border: 1px solid var(--border);
+    padding: 12px;
+  }
+  .stat-n { font-family: var(--mono); font-size: 22px; font-weight: 600; line-height: 1; }
+  .stat-l { font-size: 10px; color: var(--text3); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.08em; }
+
+  /* Download */
+  #dl-btn {
+    width: 100%; padding: 11px 0;
+    background: transparent; color: var(--accent);
+    border: 1px solid var(--accent);
+    font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: 0.1em;
+    cursor: pointer; transition: background 0.15s;
+    text-transform: uppercase;
+    display: none;
+  }
+  #dl-btn:hover { background: rgba(0,212,170,0.08); }
+  #dl-btn.visible { display: block; }
+
+  /* Pyodide loader */
+  #pyodide-status {
+    font-family: var(--mono); font-size: 10px; color: var(--text3);
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 24px;
+    border-bottom: 1px solid var(--border);
+  }
+  .spinner {
+    width: 10px; height: 10px; border: 1.5px solid var(--text3);
+    border-top-color: var(--accent); border-radius: 50%;
+    animation: spin 0.7s linear infinite; flex-shrink: 0;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── RIGHT PANEL ── */
+  .panel-right { overflow: auto; background: var(--bg); position: relative; }
+
+  #empty-state {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; color: var(--text3);
+  }
+  #empty-state svg { opacity: 0.15; }
+  #empty-state p { font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em; }
+
+  /* Table */
+  #table-wrap { display: none; flex-direction: column; height: 100%; }
+  #table-wrap.visible { display: flex; }
+
+  .table-toolbar {
+    padding: 10px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: var(--bg2); flex-shrink: 0;
+  }
+  .filter-btn {
+    font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em;
+    padding: 4px 10px; border: 1px solid var(--border2); background: transparent;
+    color: var(--text2); cursor: pointer; transition: all 0.12s; text-transform: uppercase;
+  }
+  .filter-btn:hover { border-color: var(--text2); color: var(--text); }
+  .filter-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(0,212,170,0.06); }
+  .filter-btn.f-c2s.active   { border-color: var(--c2s);  color: var(--c2s);  background: rgba(0,170,255,0.06); }
+  .filter-btn.f-s2c.active   { border-color: var(--s2c);  color: var(--s2c);  background: rgba(0,212,170,0.06); }
+  .filter-btn.f-rtr.active   { border-color: #a855f7; color: #a855f7; background: rgba(168,85,247,0.06); }
+  .filter-btn.f-storm.active { border-color: var(--storm); color: var(--storm); background: rgba(255,59,92,0.06); }
+  .row-count { font-family: var(--mono); font-size: 10px; color: var(--text3); margin-left: auto; }
+
+  .table-scroll { overflow: auto; flex: 1; }
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; }
+  thead th {
+    position: sticky; top: 0; background: var(--bg3);
+    padding: 8px 12px; text-align: left; font-weight: 600; letter-spacing: 0.06em;
+    color: var(--text3); border-bottom: 1px solid var(--border2);
+    white-space: nowrap; font-size: 10px; text-transform: uppercase;
+    user-select: none; cursor: pointer;
+  }
+  thead th:hover { color: var(--text); }
+  thead th.sort-asc::after  { content: ' ↑'; color: var(--accent); }
+  thead th.sort-desc::after { content: ' ↓'; color: var(--accent); }
+  tbody tr { border-bottom: 1px solid var(--border); transition: background 0.08s; }
+  tbody tr:hover { background: var(--bg2); }
+  td { padding: 7px 12px; color: var(--text2); white-space: nowrap; }
+  td.idx   { color: var(--text3); }
+  td.len   { color: var(--text); font-weight: 500; }
+  td.ptype { color: var(--text); max-width: 280px; white-space: normal; }
+  td.notes { color: var(--text3); max-width: 200px; white-space: normal; font-size: 10px; }
+
+  .dir-c2s  { color: var(--c2s);  }
+  .dir-s2c  { color: var(--s2c);  }
+  .tag {
+    display: inline-block; font-size: 9px; font-weight: 600; letter-spacing: 0.08em;
+    padding: 1px 5px; margin-left: 4px; vertical-align: middle; text-transform: uppercase;
+  }
+  .tag-retx  { color: var(--retx);  border: 1px solid var(--retx);  }
+  .tag-storm { color: var(--storm); border: 1px solid var(--storm); }
+
+  /* Footer */
+  footer {
+    border-top: 1px solid var(--border); background: var(--bg2);
+    padding: 8px 24px; font-family: var(--mono); font-size: 10px; color: var(--text3);
+    letter-spacing: 0.06em; display: flex; justify-content: space-between; align-items: center;
+  }
+  footer a { color: var(--text3); text-decoration: none; }
+  footer a:hover { color: var(--text2); }
+
+  @media (max-width: 768px) {
+    main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    .panel-left { border-right: none; border-bottom: 1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo-mark">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+      <path d="M3 5h14M3 10h8M3 15h11" stroke="var(--accent)"/>
+      <circle cx="16" cy="15" r="2.5" stroke="var(--accent)"/>
+    </svg>
+  </div>
+  <div>
+    <div class="logo-text">ZIGBEE TUNNEL CLASSIFIER</div>
+    <div class="logo-sub">SE CLUSTER 0x0704 · SMART METER TRACE ANALYSIS</div>
+  </div>
+  <div class="header-right">
+    <span class="badge-wasm">WASM</span>
+  </div>
+</header>
+
+<main>
+  <!-- ── LEFT PANEL ── -->
+  <aside class="panel-left">
+
+    <div id="pyodide-status">
+      <div class="spinner" id="py-spinner"></div>
+      <span id="py-label">Loading Python runtime…</span>
+    </div>
+
+    <div class="section">
+      <div class="section-label">Input</div>
+      <div id="dropzone">
+        <input type="file" id="file-input" accept=".yaml,.yml">
+        <svg class="drop-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        <div class="drop-title">Drop YAML capture here</div>
+        <div class="drop-hint">or click to browse · .yaml / .yml</div>
+      </div>
+      <div id="file-info"></div>
+      <button id="run-btn" disabled>▶ Run Classifier</button>
+    </div>
+
+    <div class="section">
+      <div class="section-label">Status</div>
+      <div id="log"><span class="log-dim">Waiting for file…</span></div>
+    </div>
+
+    <div class="section">
+      <div class="section-label">Summary</div>
+      <div id="stats-grid">
+        <div class="stat-card"><div class="stat-n" id="s-total">—</div><div class="stat-l">Total packets</div></div>
+        <div class="stat-card"><div class="stat-n" id="s-data">—</div><div class="stat-l">Data frames</div></div>
+        <div class="stat-card"><div class="stat-n" id="s-retx" style="color:var(--retx)">—</div><div class="stat-l">Retransmits</div></div>
+        <div class="stat-card"><div class="stat-n" id="s-storm" style="color:var(--storm)">—</div><div class="stat-l">Storm packets</div></div>
+      </div>
+      <div id="stats-empty" style="color:var(--text3);font-size:11px;">Run classifier to see results.</div>
+    </div>
+
+    <div class="section">
+      <div class="section-label">Export</div>
+      <button id="dl-btn">⬇ Download CSV</button>
+      <div style="font-size:11px;color:var(--text3);margin-top:10px;">
+        All processing runs locally in your browser.<br>No data is uploaded anywhere.
+      </div>
+    </div>
+
+  </aside>
+
+  <!-- ── RIGHT PANEL ── -->
+  <section class="panel-right">
+    <div id="empty-state">
+      <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round">
+        <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+        <path d="M7 8h2M7 11h5"/>
+      </svg>
+      <p>DROP A YAML FILE TO BEGIN</p>
+    </div>
+
+    <div id="table-wrap">
+      <div class="table-toolbar" id="toolbar">
+        <button class="filter-btn active" data-filter="all">All</button>
+        <button class="filter-btn f-c2s"   data-filter="C2S">C2S</button>
+        <button class="filter-btn f-s2c"   data-filter="S2C">S2C</button>
+        <button class="filter-btn f-rtr"   data-filter="rtr">Tunnel Resp</button>
+        <button class="filter-btn f-retx"  data-filter="retx">Retransmits</button>
+        <button class="filter-btn f-storm" data-filter="storm">⚠ Storm</button>
+        <span class="row-count" id="row-count"></span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead id="thead"></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>ZigBee SE Cluster 0x0704 · GBCS Smart Meter Tunnel Analysis</span>
+  <span>Python runs via <a href="https://pyodide.org" target="_blank">Pyodide</a> WASM · no server · no uploads</span>
+</footer>
+
+<!-- ═══════════════════════════════════════════════════════ PYTHON ══ -->
+<script id="py-classifier" type="text/x-python">
+import yaml, csv, io
 from collections import defaultdict
 
+COORDINATOR = 0
 
-# ---------------------------------------------------------------------------
-# Classification helpers
-# ---------------------------------------------------------------------------
-
-COORDINATOR = 0  # NWK address of CommsHub
-
-# Packet length thresholds calibrated to sub-GHz sub-1GHz PHY overhead.
-# Adjust if using a 2.4 GHz capture (which uses packetLength2Bytes and
-# has ~40-60 bytes more overhead per packet at the PHY level).
 C2S_LENGTHS = {
     71:  "RequestTunnel",
     59:  "Transfer Data C2S [small]",
@@ -81,29 +358,19 @@ S2C_LENGTHS = {
     73:  "Transfer Data S2C [medium]",
     74:  "Transfer Data S2C [medium]",
     78:  "Transfer Data S2C [medium]",
-    98:  "RequestTunnelResponse",       # 2.4 GHz reference
+    98:  "RequestTunnelResponse",
     123: "Transfer Data S2C [GBCS Service Request fragment]",
     127: "Transfer Data S2C [GBCS Service Request fragment — max len]",
 }
 
-STORM_THRESHOLD = 3  # consecutive identical packets = storm
-
+STORM_THRESHOLD = 3
 
 def get_length(packet):
-    """Return packet length regardless of 1-byte vs 2-byte PHY header."""
     mac = packet.get("802.15.4", {})
     return mac.get("packetLength1Byte") or mac.get("packetLength2Bytes")
 
-
 def classify_known(packet):
-    """
-    For fully-decoded traces (APS + NWK key applied), read the summary
-    and zclPayload fields directly.
-    """
     summary = packet.get("summary", "")
-    zcl = packet.get("zclPayload", {}) or {}
-    cmd = zcl.get("Command Id", "")
-
     if "APS Ack" in summary or "APS ACK" in summary:
         return "APS ACK", ""
     if "RequestTunnelResponse" in summary:
@@ -122,64 +389,33 @@ def classify_known(packet):
         length = get_length(packet)
         gbcs = " [GBCS Service Request]" if (length and length >= 150) else ""
         return f"Transfer Data S2C{gbcs}", ""
-
     return summary or "Unknown", ""
 
-
 def classify_encrypted(packet, nwk_src, nwk_dst, aps_type, length):
-    """
-    For NWK-key-only traces where APS payload is ciphertext.
-    Returns (packet_type, note).
-    """
     if aps_type == 2:
         direction = "C2S" if nwk_src != COORDINATOR else "S2C"
         return f"APS ACK ({direction})", ""
-
     if aps_type == 0:
-        if nwk_src == COORDINATOR:          # S2C
+        if nwk_src == COORDINATOR:
             label = S2C_LENGTHS.get(length)
-            if label:
-                return label, ""
+            if label: return label, ""
             if length and length > 100:
                 return f"Transfer Data S2C [large, len={length}]", "Likely GBCS Service Request"
             return f"Transfer Data S2C [len={length}]", ""
-        else:                               # C2S
+        else:
             label = C2S_LENGTHS.get(length)
-            if label:
-                return label, ""
+            if label: return label, ""
             if length and length > 100:
                 return f"Transfer Data C2S [large, len={length}]", "Likely GBCS SR Response or Alert"
             return f"Transfer Data C2S [len={length}]", ""
-
     return f"Unknown (APS type={aps_type})", ""
 
-
 def is_full_decode(packet):
-    """
-    Heuristic: a packet is considered fully decoded if its summary
-    contains a recognisable ZCL command name (not just a cluster ID).
-
-    APS-encrypted packets are labelled by Simplicity Studio with patterns like:
-      'ZCL: clustId 1796 ...'
-      'ZCL: mfgId 0x... clustId ...'
-      'ZCL: global clustId ...'
-      'ZCL: Subsequent fragment'   <- APS fragmentation, no ZCL header
-    All of these indicate the APS payload was NOT decrypted.
-    """
     summary = packet.get("summary", "")
-    if not summary or summary in ("APS Ack",):
-        return False
-    # Patterns Simplicity Studio uses for opaque/encrypted APS payloads
-    if "clustId" in summary:
-        return False
-    if "Subsequent fragment" in summary:
-        return False
+    if not summary or summary in ("APS Ack",): return False
+    if "clustId" in summary: return False
+    if "Subsequent fragment" in summary: return False
     return True
-
-
-# ---------------------------------------------------------------------------
-# Retransmit detection
-# ---------------------------------------------------------------------------
 
 def is_small_s2c_data(row):
     """True if this is a small S2C data frame (candidate for RTR)."""
@@ -231,15 +467,29 @@ def infer_tunnel_responses(rows):
     """
     Contextual post-processing pass to reclassify packets around RequestTunnel events.
 
-    FULL CAPTURE (RTR visible):
-      RT C2S ctr=N → ACK S2C → RTR S2C ctr=M → ACK C2S → DR C2S ctr=N+1 → GET C2S ctr=N+2
+    The ZigBee Tunneling handshake (SE Cluster 0x0704) follows this sequence:
 
-    PARTIAL CAPTURE (RTR missing from capture):
-      RT C2S ctr=N → ACK S2C → [RTR absent] → DR C2S ctr=N+1 → GET C2S ctr=N+2
+    FULL CAPTURE (RTR visible in trace):
+      RT   C2S  ctr=N    RequestTunnel
+      ACK  S2C           Hub ACKs RT
+      RTR  S2C  ctr=M    RequestTunnelResponse (Hub uses its own APS counter space)
+      ACK  C2S           GSME ACKs RTR
+      DR   C2S  ctr=N+1  DefaultResponse (GSME acknowledges RTR at ZCL layer)
+      GET  C2S  ctr=N+2  Transfer Data C2S [DLMS GET] - first data request
 
-    FAILURE (tunnel refused):
-      RT C2S ctr=N → ACK S2C → RTR S2C [Failure] → RT C2S ctr=N+k (retry)
+    PARTIAL CAPTURE (RTR filtered/missing - production capture scenario):
+      RT   C2S  ctr=N    RequestTunnel
+      ACK  S2C           Hub ACKs RT        } RTR packet itself absent from capture
+      DR   C2S  ctr=N+1  DefaultResponse    } GSME still sends this for the RTR
+      GET  C2S  ctr=N+2  Transfer Data C2S [DLMS GET]
+
+    FAILURE (tunnel refused, GSME retries):
+      RT   C2S  ctr=N    RequestTunnel
+      ACK  S2C
+      RTR  S2C  ctr=M    RequestTunnelResponse [Failure status]
+      RT   C2S  ctr=N+k  RequestTunnel (retry)
     """
+    # Deduplicate RT events by APS counter (retransmits share the same counter)
     rt_events = []
     seen_rt_ctr = set()
     for i, row in enumerate(rows):
@@ -286,7 +536,8 @@ def infer_tunnel_responses(rows):
                            "S2C", new_type, new_note)
             continue
 
-        # CASE B: RTR absent - classify first two small C2S frames after RT
+        # CASE B: RTR absent from capture - classify C2S frames after RT
+        # Collect the first two distinct small C2S data frames after the RT
         c2s_after = []
         seen_c2s_ctr = set()
         for i, row in next_data_frames(rows, rt_idx):
@@ -305,6 +556,7 @@ def infer_tunnel_responses(rows):
         if not c2s_after:
             continue
 
+        # First small C2S: DefaultResponse (GSME ACKing the RTR)
         first_c2s_idx, first_c2s = c2s_after[0]
         ctr_diff = (first_c2s["aps_counter"] - rt_ctr) % 256
         if ctr_diff in (1, 2):
@@ -313,6 +565,7 @@ def infer_tunnel_responses(rows):
                            "DefaultResponse (C2S)",
                            "Inferred: C2S after RT with ctr=RT+1 - GSME ACKing RTR absent from capture")
 
+        # Second small C2S: first DLMS GET request
         if len(c2s_after) >= 2:
             second_c2s_idx, second_c2s = c2s_after[1]
             ctr_diff2 = (second_c2s["aps_counter"] - rt_ctr) % 256
@@ -325,29 +578,16 @@ def infer_tunnel_responses(rows):
 
 
 def detect_retransmits(rows):
-    """
-    Mark rows as retransmits when a data frame (APS type=0) shares the same
-    (nwk_src, aps_counter, nwk_seq) as a previous data frame.
-    Additionally flag retransmit storms (STORM_THRESHOLD+ consecutive identical
-    S2C data frames).
-    Modifies rows in-place.
-    """
-    seen = {}          # (nwk_src, aps_counter, nwk_seq) -> first row index
+    seen = {}
     storm_key = None
     storm_count = 0
     storm_start = None
-
-    for row in rows:
+    for i, row in enumerate(rows):
         if row["aps_type"] != 0:
-            storm_key = None
-            storm_count = 0
-            continue
-
+            storm_key = None; storm_count = 0; continue
         key = (row["nwk_src"], row["aps_counter"], row["nwk_seq"])
-
         if key in seen:
             row["retransmit"] = True
-            # Storm detection
             if key == storm_key:
                 storm_count += 1
                 if storm_count >= STORM_THRESHOLD:
@@ -355,38 +595,25 @@ def detect_retransmits(rows):
                     if storm_start is not None:
                         rows[storm_start]["storm"] = True
             else:
-                storm_key = key
-                storm_count = 1
-                storm_start = rows.index(row)
+                storm_key = key; storm_count = 1; storm_start = i
         else:
-            seen[key] = row
-            storm_key = None
-            storm_count = 0
+            seen[key] = row; storm_key = None; storm_count = 0
 
+CSV_FIELDS = ["index","start_time","end_time","length","mac_src","mac_dst",
+              "nwk_src","nwk_dst","direction","aps_type","aps_counter","nwk_seq",
+              "nwk_frame_counter","cluster_id","packet_type","retransmit","storm","notes"]
 
-# ---------------------------------------------------------------------------
-# Main processing
-# ---------------------------------------------------------------------------
-
-def process_yaml(yaml_path):
-    print(f"Reading: {yaml_path}")
-    with open(yaml_path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-
+def run_classifier(yaml_text):
+    data = yaml.safe_load(yaml_text)
     if not isinstance(data, list):
-        print("ERROR: Expected a YAML list at the top level.")
-        sys.exit(1)
-
+        raise ValueError("Expected a YAML list at the top level")
     packets = [p for p in data if isinstance(p, dict) and p.get("type") == "Packet"]
-    print(f"Found {len(packets)} Packet records.")
-
     rows = []
     for idx, pkt in enumerate(packets):
-        mac  = pkt.get("802.15.4", {}) or {}
-        nwk  = pkt.get("Network", {})  or {}
-        aps  = pkt.get("ZigBee APS", {}) or {}
+        mac    = pkt.get("802.15.4", {}) or {}
+        nwk    = pkt.get("Network", {})  or {}
+        aps    = pkt.get("ZigBee APS", {}) or {}
         netsec = pkt.get("NetworkSecurity", {}) or {}
-
         length     = get_length(pkt)
         nwk_src    = nwk.get("Source")
         nwk_dst    = nwk.get("Dest")
@@ -400,117 +627,278 @@ def process_yaml(yaml_path):
         mac_dst    = mac.get("Short Dest")
         corrupt    = pkt.get("corrupt", "")
         nwk_ctr    = netsec.get("Counter")
-
-        direction = ""
-        if nwk_src is not None:
-            direction = "C2S" if nwk_src != COORDINATOR else "S2C"
-
-        # Choose classification strategy
+        direction  = ("C2S" if nwk_src != COORDINATOR else "S2C") if nwk_src is not None else ""
         if is_full_decode(pkt):
             pkt_type, note = classify_known(pkt)
         else:
             pkt_type, note = classify_encrypted(pkt, nwk_src, nwk_dst, aps_type, length)
-
         if corrupt:
             note = (note + "; " if note else "") + f"corrupt: {corrupt}"
-
-        rows.append({
-            "index":      idx,
-            "start_time": start_time,
-            "end_time":   end_time,
-            "length":     length,
-            "mac_src":    mac_src,
-            "mac_dst":    mac_dst,
-            "nwk_src":    nwk_src,
-            "nwk_dst":    nwk_dst,
-            "direction":  direction,
-            "aps_type":   aps_type,
-            "aps_counter":aps_ctr,
-            "nwk_seq":    nwk_seq,
-            "nwk_frame_counter": nwk_ctr,
-            "cluster_id": cluster_id,
-            "packet_type":pkt_type,
-            "retransmit": False,
-            "storm":      False,
-            "notes":      note,
-        })
-
+        rows.append({"index":idx,"start_time":start_time,"end_time":end_time,
+                     "length":length,"mac_src":mac_src,"mac_dst":mac_dst,
+                     "nwk_src":nwk_src,"nwk_dst":nwk_dst,"direction":direction,
+                     "aps_type":aps_type,"aps_counter":aps_ctr,"nwk_seq":nwk_seq,
+                     "nwk_frame_counter":nwk_ctr,"cluster_id":cluster_id,
+                     "packet_type":pkt_type,"retransmit":False,"storm":False,"notes":note})
     detect_retransmits(rows)
     infer_tunnel_responses(rows)
-
-    # Tidy up booleans for CSV
     for row in rows:
         row["retransmit"] = "Yes" if row["retransmit"] else ""
-        row["storm"]      = "Yes" if row["storm"]      else ""
+        row["storm"]      = "Yes" if row["storm"] else ""
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=CSV_FIELDS)
+    writer.writeheader()
+    writer.writerows(rows)
+    return rows, buf.getvalue()
+</script>
 
-    return rows
+<!-- ═══════════════════════════════════════════════════════════════ JS ══ -->
+<script>
+// ── State ──────────────────────────────────────────────────────────────────
+let pyodideReady = false;
+let pyodide = null;
+let allRows = [];
+let csvText = '';
+let currentFile = null;
+let sortCol = null;
+let sortDir = 1;
+let activeFilter = 'all';
 
+const COLS = [
+  {key:'index',      label:'#',         cls:'idx'},
+  {key:'length',     label:'Len',        cls:'len'},
+  {key:'direction',  label:'Dir',        cls:'dir'},
+  {key:'aps_type',   label:'APS',        cls:''},
+  {key:'aps_counter',label:'APS Ctr',    cls:''},
+  {key:'nwk_seq',    label:'NWK Seq',    cls:''},
+  {key:'nwk_src',    label:'NWK Src',    cls:''},
+  {key:'nwk_dst',    label:'NWK Dst',    cls:''},
+  {key:'packet_type',label:'Packet Type',cls:'ptype'},
+  {key:'retransmit', label:'Retx',       cls:''},
+  {key:'storm',      label:'Storm',      cls:''},
+  {key:'notes',      label:'Notes',      cls:'notes'},
+];
 
-CSV_FIELDS = [
-    "index",
-    "start_time",
-    "end_time",
-    "length",
-    "mac_src",
-    "mac_dst",
-    "nwk_src",
-    "nwk_dst",
-    "direction",
-    "aps_type",
-    "aps_counter",
-    "nwk_seq",
-    "nwk_frame_counter",
-    "cluster_id",
-    "packet_type",
-    "retransmit",
-    "storm",
-    "notes",
-]
+// ── DOM refs ────────────────────────────────────────────────────────────────
+const $  = id => document.getElementById(id);
+const log    = $('log');
+const runBtn = $('run-btn');
+const dlBtn  = $('dl-btn');
 
+// ── Logging ─────────────────────────────────────────────────────────────────
+function addLog(msg, cls='') {
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  log.appendChild(line);
+  log.scrollTop = log.scrollHeight;
+}
+function clearLog() { log.innerHTML = ''; }
 
-def write_csv(rows, out_path):
-    with open(out_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
-        writer.writeheader()
-        writer.writerows(rows)
-    print(f"Written:  {out_path}")
-    print(f"Rows:     {len(rows)}")
+// ── Pyodide bootstrap ────────────────────────────────────────────────────────
+async function loadPyodide_() {
+  const script = document.createElement('script');
+  script.src = 'https://cdn.jsdelivr.net/pyodide/v0.26.2/full/pyodide.js';
+  document.head.appendChild(script);
+  await new Promise((res, rej) => { script.onload = res; script.onerror = rej; });
+  pyodide = await loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.26.2/full/' });
+  await pyodide.loadPackage('pyyaml');
+  const pyCode = document.getElementById('py-classifier').textContent;
+  await pyodide.runPythonAsync(pyCode);
+  pyodideReady = true;
+  $('py-spinner').style.display = 'none';
+  $('py-label').textContent = 'Python runtime ready';
+  $('py-label').style.color = 'var(--accent)';
+  if (currentFile) runBtn.disabled = false;
+}
 
+loadPyodide_().catch(e => {
+  $('py-spinner').style.display = 'none';
+  $('py-label').textContent = 'Failed to load runtime — check console';
+  $('py-label').style.color = 'var(--err)';
+  console.error(e);
+});
 
-def summarise(rows):
-    counts = defaultdict(int)
-    for r in rows:
-        counts[r["packet_type"]] += 1
-    print("\n--- Summary ---")
-    for ptype, n in sorted(counts.items(), key=lambda x: -x[1]):
-        print(f"  {n:4d}  {ptype}")
-    retx  = sum(1 for r in rows if r["retransmit"] == "Yes")
-    storm = sum(1 for r in rows if r["storm"] == "Yes")
-    print(f"\n  {retx:4d}  retransmits (flagged)")
-    print(f"  {storm:4d}  retransmit storm packets")
+// ── File handling ────────────────────────────────────────────────────────────
+function handleFile(file) {
+  if (!file) return;
+  currentFile = file;
+  const info = $('file-info');
+  info.textContent = `${file.name}  (${(file.size/1024).toFixed(1)} KB)`;
+  info.classList.add('visible');
+  runBtn.classList.add('visible');
+  runBtn.disabled = !pyodideReady;
+  clearLog();
+  addLog('File loaded. Click Run to classify.', 'log-dim');
+}
 
+$('file-input').addEventListener('change', e => handleFile(e.target.files[0]));
 
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
+const dz = $('dropzone');
+dz.addEventListener('dragover',  e => { e.preventDefault(); dz.classList.add('drag-over'); });
+dz.addEventListener('dragleave', ()  => dz.classList.remove('drag-over'));
+dz.addEventListener('drop', e => {
+  e.preventDefault(); dz.classList.remove('drag-over');
+  handleFile(e.dataTransfer.files[0]);
+});
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: python3 zigbee_tunnel_classify.py <capture.yaml>")
-        sys.exit(1)
+// ── Run ──────────────────────────────────────────────────────────────────────
+runBtn.addEventListener('click', async () => {
+  if (!pyodideReady || !currentFile) return;
+  runBtn.disabled = true;
+  clearLog();
+  addLog('Reading file…', 'log-dim');
 
-    yaml_path = sys.argv[1]
-    if not os.path.isfile(yaml_path):
-        print(f"ERROR: File not found: {yaml_path}")
-        sys.exit(1)
+  try {
+    const text = await currentFile.text();
+    addLog('Parsing YAML…', 'log-dim');
 
-    base, _ = os.path.splitext(yaml_path)
-    out_path = base + "_classified.csv"
+    pyodide.globals.set('_yaml_text', text);
+    const result = await pyodide.runPythonAsync(`run_classifier(_yaml_text)`);
+    const [pyRows, pyCsv] = result.toJs({ dict_converter: Object.fromEntries });
 
-    rows = process_yaml(yaml_path)
-    write_csv(rows, out_path)
-    summarise(rows)
+    allRows = pyRows;
+    csvText = pyCsv;
 
+    const total  = allRows.length;
+    const data   = allRows.filter(r => r.aps_type === 0).length;
+    const retx   = allRows.filter(r => r.retransmit === 'Yes').length;
+    const storm  = allRows.filter(r => r.storm === 'Yes').length;
 
-if __name__ == "__main__":
-    main()
+    addLog(`✓ Parsed ${total} packets`, 'log-ok');
+    if (retx)  addLog(`⚠ ${retx} retransmits detected`, 'log-warn');
+    if (storm) addLog(`⚠ ${storm} storm packets detected`, 'log-warn');
+    addLog('Done — use filters or download CSV.', 'log-ok');
+
+    $('s-total').textContent = total;
+    $('s-data').textContent  = data;
+    $('s-retx').textContent  = retx;
+    $('s-storm').textContent = storm;
+    $('stats-grid').classList.add('visible');
+    $('stats-empty').style.display = 'none';
+
+    dlBtn.classList.add('visible');
+    $('empty-state').style.display = 'none';
+    $('table-wrap').classList.add('visible');
+    buildTableHead();
+    renderTable();
+  } catch(e) {
+    addLog('Error: ' + e.message, 'log-err');
+    console.error(e);
+  } finally {
+    runBtn.disabled = false;
+  }
+});
+
+// ── Table ────────────────────────────────────────────────────────────────────
+function buildTableHead() {
+  const thead = $('thead');
+  thead.innerHTML = '';
+  const tr = document.createElement('tr');
+  COLS.forEach(col => {
+    const th = document.createElement('th');
+    th.textContent = col.label;
+    th.dataset.key = col.key;
+    th.addEventListener('click', () => toggleSort(col.key));
+    tr.appendChild(th);
+  });
+  thead.appendChild(tr);
+}
+
+function toggleSort(key) {
+  if (sortCol === key) sortDir *= -1;
+  else { sortCol = key; sortDir = 1; }
+  document.querySelectorAll('thead th').forEach(th => {
+    th.classList.remove('sort-asc','sort-desc');
+    if (th.dataset.key === sortCol) th.classList.add(sortDir === 1 ? 'sort-asc' : 'sort-desc');
+  });
+  renderTable();
+}
+
+function getFilteredRows() {
+  if (activeFilter === 'all')   return allRows;
+  if (activeFilter === 'C2S')   return allRows.filter(r => r.direction === 'C2S' && r.aps_type === 0);
+  if (activeFilter === 'S2C')   return allRows.filter(r => r.direction === 'S2C' && r.aps_type === 0);
+  if (activeFilter === 'rtr')   return allRows.filter(r => r.packet_type && r.packet_type.includes('RequestTunnel'));
+  if (activeFilter === 'retx')  return allRows.filter(r => r.retransmit === 'Yes');
+  if (activeFilter === 'storm') return allRows.filter(r => r.storm === 'Yes');
+  return allRows;
+}
+
+function renderTable() {
+  let rows = getFilteredRows();
+  if (sortCol) {
+    rows = [...rows].sort((a,b) => {
+      const av = a[sortCol] ?? '', bv = b[sortCol] ?? '';
+      if (av === bv) return 0;
+      const n = v => typeof v === 'number' ? v : (isNaN(+v) ? v : +v);
+      return (n(av) < n(bv) ? -1 : 1) * sortDir;
+    });
+  }
+  $('row-count').textContent = `${rows.length} row${rows.length !== 1 ? 's' : ''}`;
+  const tbody = $('tbody');
+  const frag = document.createDocumentFragment();
+  rows.forEach(row => {
+    const tr = document.createElement('tr');
+    COLS.forEach(col => {
+      const td = document.createElement('td');
+      if (col.cls) td.className = col.cls;
+      const v = row[col.key] ?? '';
+      if (col.key === 'direction') {
+        td.className = 'dir-' + (v === 'C2S' ? 'c2s' : 's2c');
+        td.textContent = v;
+      } else if (col.key === 'packet_type') {
+        td.className = 'ptype';
+        td.textContent = v;
+        if (row.retransmit === 'Yes') {
+          const t = document.createElement('span');
+          t.className = 'tag tag-retx'; t.textContent = 'RETX';
+          td.appendChild(t);
+        }
+        if (row.storm === 'Yes') {
+          const t = document.createElement('span');
+          t.className = 'tag tag-storm'; t.textContent = 'STORM';
+          td.appendChild(t);
+        }
+      } else if (col.key === 'retransmit' || col.key === 'storm') {
+        td.textContent = v === 'Yes' ? '●' : '';
+        td.style.color = col.key === 'storm' ? 'var(--storm)' : 'var(--retx)';
+        td.style.textAlign = 'center';
+      } else if (col.key === 'aps_type') {
+        td.textContent = v === 0 ? 'Data' : v === 2 ? 'ACK' : v;
+        td.style.color = v === 2 ? 'var(--text3)' : 'var(--text)';
+      } else {
+        td.textContent = v;
+      }
+      tr.appendChild(td);
+    });
+    frag.appendChild(tr);
+  });
+  tbody.innerHTML = '';
+  tbody.appendChild(frag);
+}
+
+// ── Filter buttons ───────────────────────────────────────────────────────────
+document.querySelectorAll('.filter-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeFilter = btn.dataset.filter;
+    renderTable();
+  });
+});
+
+// ── Download ─────────────────────────────────────────────────────────────────
+dlBtn.addEventListener('click', () => {
+  if (!csvText) return;
+  const base = (currentFile?.name || 'capture').replace(/\.(yaml|yml)$/i, '');
+  const blob = new Blob([csvText], {type:'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = base + '_classified.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+</script>
+</body>
+</html>
