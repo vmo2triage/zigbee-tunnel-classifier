@@ -201,27 +201,45 @@ def is_large_s2c_data(row):
 def is_request_tunnel(row):
     return row["aps_type"] == 0 and "RequestTunnel" in row["packet_type"] and "Response" not in row["packet_type"]
 
-def next_data_frames(rows, start_idx, limit=20):
+def is_small_c2s_data(row):
+    """True if this is a small C2S data frame (candidate for DR or first GET after RTR)."""
+    return (row["aps_type"] == 0
+            and row["direction"] == "C2S"
+            and "RequestTunnel" not in row["packet_type"]
+            and "GBCS" not in row["packet_type"]
+            and "fragment" not in row["packet_type"].lower()
+            and "large" not in row["packet_type"])
+
+def next_data_frames(rows, start_idx, limit=30):
     """Yield (i, row) for data frames (aps_type=0) after start_idx, up to limit rows ahead."""
     for i in range(start_idx + 1, min(len(rows), start_idx + limit)):
         if rows[i]["aps_type"] == 0:
             yield i, rows[i]
 
+def reclassify_key(rows, aps_ctr, nwk_seq, direction, new_type, new_note):
+    """Apply a reclassification to all rows matching (aps_ctr, nwk_seq, direction)."""
+    for row in rows:
+        if (row["aps_type"] == 0
+                and row["direction"] == direction
+                and row["aps_counter"] == aps_ctr
+                and row["nwk_seq"] == nwk_seq):
+            row["packet_type"] = new_type
+            existing = row.get("notes", "")
+            row["notes"] = (existing + "; " if existing else "") + new_note
+
 def infer_tunnel_responses(rows):
     """
-    Contextual two-pass analysis to reclassify ambiguous small S2C data frames
-    that immediately follow a RequestTunnel as RequestTunnelResponse Success/Failure.
+    Contextual post-processing pass to reclassify packets around RequestTunnel events.
 
-    Rules:
-    -------
-    SUCCESS: RequestTunnel → (ACKs) → small S2C data → … → large S2C data exists later
-             The small S2C is the tunnel response carrying Tunnel ID + status=OK.
+    FULL CAPTURE (RTR visible):
+      RT C2S ctr=N → ACK S2C → RTR S2C ctr=M → ACK C2S → DR C2S ctr=N+1 → GET C2S ctr=N+2
 
-    FAILURE: RequestTunnel → (ACKs) → small S2C data → (ACKs) → another RequestTunnel
-             The small S2C is the tunnel response with a non-zero (failure) status code.
-             The caller retries with a new RequestTunnel immediately after.
+    PARTIAL CAPTURE (RTR missing from capture):
+      RT C2S ctr=N → ACK S2C → [RTR absent] → DR C2S ctr=N+1 → GET C2S ctr=N+2
+
+    FAILURE (tunnel refused):
+      RT C2S ctr=N → ACK S2C → RTR S2C [Failure] → RT C2S ctr=N+k (retry)
     """
-    # Find first index of each unique RequestTunnel event (deduplicate by APS counter)
     rt_events = []
     seen_rt_ctr = set()
     for i, row in enumerate(rows):
@@ -229,59 +247,81 @@ def infer_tunnel_responses(rows):
             ctr = row["aps_counter"]
             if ctr not in seen_rt_ctr:
                 seen_rt_ctr.add(ctr)
-                rt_events.append(i)
+                rt_events.append((i, ctr))
 
     any_large_s2c = any(is_large_s2c_data(r) for r in rows)
 
-    for ei, rt_idx in enumerate(rt_events):
-        # Find the first S2C data frame after this RT
+    for ei, (rt_idx, rt_ctr) in enumerate(rt_events):
+        next_rt_idx = rt_events[ei + 1][0] if (ei + 1) < len(rt_events) else None
+
+        # Find first S2C data frame after this RT
         first_s2c = None
         first_s2c_idx = None
-        for i, row in next_data_frames(rows, rt_idx, limit=30):
+        for i, row in next_data_frames(rows, rt_idx):
             if row["direction"] == "S2C":
                 first_s2c = row
                 first_s2c_idx = i
                 break
 
-        if first_s2c is None or not is_small_s2c_data(first_s2c):
+        # CASE A: small S2C present - infer RTR Success or Failure
+        if first_s2c is not None and is_small_s2c_data(first_s2c):
+            found_large_after = False
+            found_rt_before_large = False
+            for i in range(first_s2c_idx + 1, len(rows)):
+                r = rows[i]
+                if r["aps_type"] != 0: continue
+                if is_large_s2c_data(r): found_large_after = True; break
+                if is_request_tunnel(r): found_rt_before_large = True; break
+            if not found_large_after and any_large_s2c:
+                found_large_after = True
+
+            if found_rt_before_large or (next_rt_idx and not found_large_after):
+                new_type = "RequestTunnelResponse (S2C) [Failure]"
+                new_note = "Inferred: small S2C before retry RT - tunnel refused or status non-zero"
+            else:
+                new_type = "RequestTunnelResponse (S2C) [Success]"
+                new_note = "Inferred: small S2C after RT, followed by GBCS data"
+
+            reclassify_key(rows, first_s2c["aps_counter"], first_s2c["nwk_seq"],
+                           "S2C", new_type, new_note)
             continue
 
-        next_rt_idx = rt_events[ei + 1] if (ei + 1) < len(rt_events) else None
+        # CASE B: RTR absent - classify first two small C2S frames after RT
+        c2s_after = []
+        seen_c2s_ctr = set()
+        for i, row in next_data_frames(rows, rt_idx):
+            if row["direction"] != "C2S": continue
+            # Break on a new RT attempt (different APS counter) — skip retransmits of THIS RT
+            if is_request_tunnel(row) and row["aps_counter"] != rt_ctr: break
+            if is_request_tunnel(row) and row["aps_counter"] == rt_ctr: continue
+            if next_rt_idx and i >= next_rt_idx: break
+            if not is_small_c2s_data(row): continue
+            ctr = row["aps_counter"]
+            if ctr not in seen_c2s_ctr:
+                seen_c2s_ctr.add(ctr)
+                c2s_after.append((i, row))
+            if len(c2s_after) >= 2: break
 
-        found_large_s2c_after = False
-        found_rt_before_large = False
-        for i in range(first_s2c_idx + 1, len(rows)):
-            row = rows[i]
-            if row["aps_type"] != 0:
-                continue
-            if is_large_s2c_data(row):
-                found_large_s2c_after = True
-                break
-            if is_request_tunnel(row):
-                found_rt_before_large = True
-                break
+        if not c2s_after:
+            continue
 
-        if not found_large_s2c_after and any_large_s2c:
-            found_large_s2c_after = True
+        first_c2s_idx, first_c2s = c2s_after[0]
+        ctr_diff = (first_c2s["aps_counter"] - rt_ctr) % 256
+        if ctr_diff in (1, 2):
+            reclassify_key(rows, first_c2s["aps_counter"], first_c2s["nwk_seq"],
+                           "C2S",
+                           "DefaultResponse (C2S)",
+                           "Inferred: C2S after RT with ctr=RT+1 - GSME ACKing RTR absent from capture")
 
-        rtr_ctr = first_s2c["aps_counter"]
-        rtr_nwk = first_s2c["nwk_seq"]
+        if len(c2s_after) >= 2:
+            second_c2s_idx, second_c2s = c2s_after[1]
+            ctr_diff2 = (second_c2s["aps_counter"] - rt_ctr) % 256
+            if ctr_diff2 in (2, 3):
+                reclassify_key(rows, second_c2s["aps_counter"], second_c2s["nwk_seq"],
+                               "C2S",
+                               "Transfer Data C2S [DLMS GET]",
+                               "Inferred: second C2S after RT with ctr=RT+2 - first DLMS GET request")
 
-        if found_rt_before_large or (next_rt_idx is not None and not found_large_s2c_after):
-            new_type = "RequestTunnelResponse (S2C) [Failure]"
-            new_note = "Inferred: small S2C before retry RequestTunnel — tunnel refused or status non-zero"
-        else:
-            new_type = "RequestTunnelResponse (S2C) [Success]"
-            new_note = "Inferred: small S2C after RequestTunnel followed by GBCS data"
-
-        for row in rows:
-            if (row["direction"] == "S2C"
-                    and row["aps_type"] == 0
-                    and row["aps_counter"] == rtr_ctr
-                    and row["nwk_seq"] == rtr_nwk):
-                row["packet_type"] = new_type
-                existing = row.get("notes", "")
-                row["notes"] = (existing + "; " if existing else "") + new_note
 
 
 def detect_retransmits(rows):
