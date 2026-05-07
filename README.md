@@ -4,7 +4,7 @@ A browser-based tool for classifying ZigBee SE Cluster 0x0704 (Tunneling) packet
 
 ## Live Tool
 
-**[Open the classifier →](https://your-username.github.io/zigbee-tunnel-classifier/)**
+**[Open the classifier →](https://vmo2triage.github.io/zigbee-tunnel-classifier/)**
 
 ## What it does
 
