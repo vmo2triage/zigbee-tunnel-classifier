@@ -381,6 +381,7 @@ def process_yaml(yaml_path):
     print(f"Found {len(packets)} Packet records.")
 
     rows = []
+    t0 = None  # first packet startTime (hardware tick counter)
     for idx, pkt in enumerate(packets):
         mac  = pkt.get("802.15.4", {}) or {}
         nwk  = pkt.get("Network", {})  or {}
@@ -396,6 +397,14 @@ def process_yaml(yaml_path):
         cluster_id = aps.get("Cluster ID")
         start_time = pkt.get("startTime")
         end_time   = pkt.get("endTime")
+        if t0 is None and start_time is not None:
+            t0 = start_time
+        if start_time is not None and t0 is not None:
+            rel_us = start_time - t0
+            timestamp_rel = f"+{rel_us / 1_000_000:.6f}s"
+        else:
+            timestamp_rel = ""
+        timestamp_raw = start_time if start_time is not None else ""
         mac_src    = mac.get("Short Source")
         mac_dst    = mac.get("Short Dest")
         corrupt    = pkt.get("corrupt", "")
@@ -415,9 +424,11 @@ def process_yaml(yaml_path):
             note = (note + "; " if note else "") + f"corrupt: {corrupt}"
 
         rows.append({
-            "index":      idx,
-            "start_time": start_time,
-            "end_time":   end_time,
+            "index":         idx,
+            "timestamp_raw": timestamp_raw,
+            "timestamp_rel": timestamp_rel,
+            "start_time":    start_time,
+            "end_time":      end_time,
             "length":     length,
             "mac_src":    mac_src,
             "mac_dst":    mac_dst,
@@ -448,6 +459,8 @@ def process_yaml(yaml_path):
 
 CSV_FIELDS = [
     "index",
+    "timestamp_raw",
+    "timestamp_rel",
     "start_time",
     "end_time",
     "length",
