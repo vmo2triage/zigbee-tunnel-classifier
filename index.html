@@ -10,27 +10,35 @@
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
   :root {
-    --bg:        #0d0f14;
-    --bg2:       #13161e;
-    --bg3:       #1a1e28;
-    --border:    #252933;
-    --border2:   #2e3444;
-    --text:      #c8cdd8;
-    --text2:     #7a8099;
-    --text3:     #454c63;
-    --accent:    #00d4aa;
-    --accent2:   #0099ff;
-    --warn:      #ff6b35;
-    --err:       #ff3b5c;
-    --c2s:       #00aaff;
-    --s2c:       #00d4aa;
-    --retx:      #ff6b35;
-    --storm:     #ff3b5c;
+    --bg:        #f4f6fa;
+    --bg2:       #ffffff;
+    --bg3:       #e8eef6;
+    --row-alt:   #f7f9fc;
+    --row-hover: #e8f1fb;
+    --border:    #cfd7e3;
+    --border2:   #b4c0d0;
+    --text:      #1a2332;
+    --text2:     #334155;
+    --text3:     #4b5d73;
+    --accent:    #0a7d66;
+    --accent2:   #1565c0;
+    --warn:      #c2410c;
+    --err:       #b91c1c;
+    --c2s:       #1565c0;
+    --s2c:       #0a7d66;
+    --retx:      #c2410c;
+    --storm:     #b91c1c;
+    --rtr:       #6d28d9;
+    --accent-bg: rgba(10, 125, 102, 0.10);
+    --c2s-bg:    rgba(21, 101, 192, 0.10);
+    --s2c-bg:    rgba(10, 125, 102, 0.10);
+    --rtr-bg:    rgba(109, 40, 217, 0.10);
+    --storm-bg:  rgba(185, 28, 28, 0.10);
     --mono:      'IBM Plex Mono', monospace;
     --sans:      'IBM Plex Sans', sans-serif;
   }
 
-  html { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.6; }
+  html { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 15px; line-height: 1.55; color-scheme: light; }
   body { min-height: 100vh; display: flex; flex-direction: column; }
 
   /* ── HEADER ── */
@@ -45,11 +53,11 @@
     display: grid; place-items: center; flex-shrink: 0;
   }
   .logo-mark svg { width: 20px; height: 20px; }
-  .logo-text { font-family: var(--mono); font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--text); }
-  .logo-sub  { font-family: var(--mono); font-size: 10px; color: var(--text3); letter-spacing: 0.12em; margin-top: 1px; }
+  .logo-text { font-family: var(--mono); font-size: 14px; font-weight: 600; letter-spacing: 0.08em; color: var(--text); }
+  .logo-sub  { font-family: var(--mono); font-size: 11px; color: var(--text2); letter-spacing: 0.12em; margin-top: 1px; }
   .header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
   .badge-wasm {
-    font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.1em;
+    font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.1em;
     border: 1px solid var(--accent); color: var(--accent);
     padding: 3px 8px; text-transform: uppercase;
   }
@@ -67,8 +75,8 @@
 
   .section { padding: 24px; border-bottom: 1px solid var(--border); }
   .section-label {
-    font-family: var(--mono); font-size: 10px; font-weight: 600;
-    letter-spacing: 0.15em; color: var(--text3); text-transform: uppercase; margin-bottom: 16px;
+    font-family: var(--mono); font-size: 11px; font-weight: 600;
+    letter-spacing: 0.15em; color: var(--text2); text-transform: uppercase; margin-bottom: 16px;
   }
 
   /* Drop zone */
@@ -81,15 +89,15 @@
     position: relative;
   }
   #dropzone:hover, #dropzone.drag-over {
-    border-color: var(--accent); background: rgba(0,212,170,0.04);
+    border-color: var(--accent); background: var(--accent-bg);
   }
   #dropzone input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
-  .drop-icon { color: var(--accent); opacity: 0.7; }
-  .drop-title { font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--text); }
-  .drop-hint  { font-size: 11px; color: var(--text3); }
+  .drop-icon { color: var(--accent); opacity: 0.9; }
+  .drop-title { font-family: var(--mono); font-size: 13px; font-weight: 500; color: var(--text); }
+  .drop-hint  { font-size: 12px; color: var(--text2); }
 
   #file-info {
-    margin-top: 12px; font-family: var(--mono); font-size: 11px; color: var(--text2);
+    margin-top: 12px; font-family: var(--mono); font-size: 12px; color: var(--text2);
     display: none; word-break: break-all;
   }
   #file-info.visible { display: block; }
@@ -97,7 +105,7 @@
   /* Run button */
   #run-btn {
     width: 100%; padding: 11px 0;
-    background: var(--accent); color: #000;
+    background: var(--accent); color: #fff;
     font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: 0.1em;
     border: none; cursor: pointer; transition: opacity 0.15s;
     text-transform: uppercase; margin-top: 14px;
@@ -109,7 +117,7 @@
 
   /* Status log */
   #log {
-    font-family: var(--mono); font-size: 11px; color: var(--text2);
+    font-family: var(--mono); font-size: 12px; color: var(--text2);
     line-height: 1.8; min-height: 60px;
   }
   #log .log-ok    { color: var(--accent); }
@@ -127,8 +135,8 @@
     background: var(--bg3); border: 1px solid var(--border);
     padding: 12px;
   }
-  .stat-n { font-family: var(--mono); font-size: 22px; font-weight: 600; line-height: 1; }
-  .stat-l { font-size: 10px; color: var(--text3); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.08em; }
+  .stat-n { font-family: var(--mono); font-size: 22px; font-weight: 600; line-height: 1; color: var(--text); }
+  .stat-l { font-size: 11px; color: var(--text2); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.08em; }
 
   /* Download */
   #dl-btn {
@@ -140,12 +148,12 @@
     text-transform: uppercase;
     display: none;
   }
-  #dl-btn:hover { background: rgba(0,212,170,0.08); }
+  #dl-btn:hover { background: var(--accent-bg); }
   #dl-btn.visible { display: block; }
 
   /* Pyodide loader */
   #pyodide-status {
-    font-family: var(--mono); font-size: 10px; color: var(--text3);
+    font-family: var(--mono); font-size: 11px; color: var(--text2);
     display: flex; align-items: center; gap: 8px;
     padding: 10px 24px;
     border-bottom: 1px solid var(--border);
@@ -165,8 +173,8 @@
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 12px; color: var(--text3);
   }
-  #empty-state svg { opacity: 0.15; }
-  #empty-state p { font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em; }
+  #empty-state svg { opacity: 0.4; }
+  #empty-state p { font-family: var(--mono); font-size: 12px; letter-spacing: 0.1em; color: var(--text2); }
 
   /* Table */
   #table-wrap { display: none; flex-direction: column; height: 100%; }
@@ -178,43 +186,44 @@
     background: var(--bg2); flex-shrink: 0;
   }
   .filter-btn {
-    font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em;
-    padding: 4px 10px; border: 1px solid var(--border2); background: transparent;
+    font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
+    padding: 5px 11px; border: 1px solid var(--border2); background: var(--bg2);
     color: var(--text2); cursor: pointer; transition: all 0.12s; text-transform: uppercase;
   }
   .filter-btn:hover { border-color: var(--text2); color: var(--text); }
-  .filter-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(0,212,170,0.06); }
-  .filter-btn.f-c2s.active   { border-color: var(--c2s);  color: var(--c2s);  background: rgba(0,170,255,0.06); }
-  .filter-btn.f-s2c.active   { border-color: var(--s2c);  color: var(--s2c);  background: rgba(0,212,170,0.06); }
-  .filter-btn.f-rtr.active   { border-color: #a855f7; color: #a855f7; background: rgba(168,85,247,0.06); }
-  .filter-btn.f-storm.active { border-color: var(--storm); color: var(--storm); background: rgba(255,59,92,0.06); }
-  .row-count { font-family: var(--mono); font-size: 10px; color: var(--text3); margin-left: auto; }
+  .filter-btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
+  .filter-btn.f-c2s.active   { border-color: var(--c2s);  color: var(--c2s);  background: var(--c2s-bg); }
+  .filter-btn.f-s2c.active   { border-color: var(--s2c);  color: var(--s2c);  background: var(--s2c-bg); }
+  .filter-btn.f-rtr.active   { border-color: var(--rtr); color: var(--rtr); background: var(--rtr-bg); }
+  .filter-btn.f-storm.active { border-color: var(--storm); color: var(--storm); background: var(--storm-bg); }
+  .row-count { font-family: var(--mono); font-size: 11px; color: var(--text2); margin-left: auto; }
 
   .table-scroll { overflow: auto; flex: 1; }
-  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 13px; }
   thead th {
     position: sticky; top: 0; background: var(--bg3);
-    padding: 8px 12px; text-align: left; font-weight: 600; letter-spacing: 0.06em;
-    color: var(--text3); border-bottom: 1px solid var(--border2);
-    white-space: nowrap; font-size: 10px; text-transform: uppercase;
+    padding: 9px 12px; text-align: left; font-weight: 600; letter-spacing: 0.06em;
+    color: var(--text2); border-bottom: 1px solid var(--border2);
+    white-space: nowrap; font-size: 11px; text-transform: uppercase;
     user-select: none; cursor: pointer;
   }
   thead th:hover { color: var(--text); }
   thead th.sort-asc::after  { content: ' ↑'; color: var(--accent); }
   thead th.sort-desc::after { content: ' ↓'; color: var(--accent); }
   tbody tr { border-bottom: 1px solid var(--border); transition: background 0.08s; }
-  tbody tr:hover { background: var(--bg2); }
-  td { padding: 7px 12px; color: var(--text2); white-space: nowrap; }
+  tbody tr:nth-child(even) { background: var(--row-alt); }
+  tbody tr:hover { background: var(--row-hover); }
+  td { padding: 8px 12px; color: var(--text2); white-space: nowrap; }
   td.idx   { color: var(--text3); }
-  td.ts    { color: var(--text2); font-size: 10px; white-space: nowrap; }
+  td.ts    { color: var(--text2); font-size: 12px; white-space: nowrap; }
   td.len   { color: var(--text); font-weight: 500; }
   td.ptype { color: var(--text); max-width: 280px; white-space: normal; }
-  td.notes { color: var(--text3); max-width: 200px; white-space: normal; font-size: 10px; }
+  td.notes { color: var(--text2); max-width: 200px; white-space: normal; font-size: 12px; }
 
   .dir-c2s  { color: var(--c2s);  }
   .dir-s2c  { color: var(--s2c);  }
   .tag {
-    display: inline-block; font-size: 9px; font-weight: 600; letter-spacing: 0.08em;
+    display: inline-block; font-size: 10px; font-weight: 600; letter-spacing: 0.08em;
     padding: 1px 5px; margin-left: 4px; vertical-align: middle; text-transform: uppercase;
   }
   .tag-retx  { color: var(--retx);  border: 1px solid var(--retx);  }
@@ -223,11 +232,11 @@
   /* Footer */
   footer {
     border-top: 1px solid var(--border); background: var(--bg2);
-    padding: 8px 24px; font-family: var(--mono); font-size: 10px; color: var(--text3);
+    padding: 8px 24px; font-family: var(--mono); font-size: 11px; color: var(--text2);
     letter-spacing: 0.06em; display: flex; justify-content: space-between; align-items: center;
   }
-  footer a { color: var(--text3); text-decoration: none; }
-  footer a:hover { color: var(--text2); }
+  footer a { color: var(--accent); text-decoration: none; }
+  footer a:hover { color: var(--text); }
 
   @media (max-width: 768px) {
     main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
@@ -289,13 +298,13 @@
         <div class="stat-card"><div class="stat-n" id="s-retx" style="color:var(--retx)">—</div><div class="stat-l">Retransmits</div></div>
         <div class="stat-card"><div class="stat-n" id="s-storm" style="color:var(--storm)">—</div><div class="stat-l">Storm packets</div></div>
       </div>
-      <div id="stats-empty" style="color:var(--text3);font-size:11px;">Run classifier to see results.</div>
+      <div id="stats-empty" style="color:var(--text2);font-size:12px;">Run classifier to see results.</div>
     </div>
 
     <div class="section">
       <div class="section-label">Export</div>
       <button id="dl-btn">⬇ Download CSV</button>
-      <div style="font-size:11px;color:var(--text3);margin-top:10px;">
+      <div style="font-size:12px;color:var(--text2);margin-top:10px;">
         All processing runs locally in your browser.<br>No data is uploaded anywhere.
       </div>
     </div>
